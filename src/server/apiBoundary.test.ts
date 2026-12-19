@@ -25,6 +25,7 @@ const ownerToken = crypto.randomUUID();
 const removedToken = crypto.randomUUID();
 const futureEventId = `${prefix}-future`;
 const pastEventId = `${prefix}-past`;
+const boundaryEventId = `${prefix}-boundary`;
 const secret = crypto.randomUUID();
 
 function client(token?: string, secure = false) {
@@ -76,6 +77,7 @@ before(async () => {
   for (const [id, offset] of [
     [pastEventId, -3],
     [futureEventId, 3],
+    [boundaryEventId, 0],
   ] as const) {
     await db.event.create({
       data: {
@@ -91,7 +93,7 @@ before(async () => {
 
 after(async () => {
   await db.event.deleteMany({
-    where: { id: { in: [pastEventId, futureEventId] } },
+    where: { id: { in: [pastEventId, futureEventId, boundaryEventId] } },
   });
   await db.attendee.deleteMany({ where: { id: { startsWith: prefix } } });
   await db.user.deleteMany({
@@ -101,6 +103,18 @@ after(async () => {
     where: { email: { in: [ownerEmail, removedEmail] } },
   });
   await db.$disconnect();
+});
+
+describe("Singapore event dates", () => {
+  it("lists all of today in the Hall of Fame but excludes future days", async () => {
+    await db.event.update({
+      where: { id: boundaryEventId },
+      data: { date: endOfSingaporeDay(new Date()) },
+    });
+    const events = await publicClient.event.all.query();
+    assert.ok(events.some(({ id }) => id === boundaryEventId));
+    assert.ok(!events.some(({ id }) => id === futureEventId));
+  });
 });
 
 describe("submission API boundaries", () => {

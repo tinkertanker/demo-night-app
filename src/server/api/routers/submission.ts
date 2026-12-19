@@ -1,7 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 
-import { toSingaporeMidnight } from "~/lib/singaporeDate";
+import { submissionsClosed } from "~/lib/singaporeDate";
 import { submissionInputSchema } from "~/lib/submission";
 import {
   createTRPCRouter,
@@ -30,7 +30,7 @@ export const submissionRouter = createTRPCRouter({
       if (!event) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Event not found" });
       }
-      if (new Date() > toSingaporeMidnight(event.date)) {
+      if (submissionsClosed(event.date)) {
         throw new TRPCError({
           code: "BAD_REQUEST",
           message: "Submissions closed",
