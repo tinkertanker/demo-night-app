@@ -12,6 +12,7 @@ import {
   singaporeDateKey,
   singaporeMidnight,
   singaporeWeekday,
+  submissionsClosed,
   toSingaporeMidnight,
 } from "./singaporeDate";
 
@@ -20,6 +21,35 @@ const UTC_MIDNIGHT_13 = new Date("2026-08-13T00:00:00.000Z");
 const WED_1359_SGT = new Date("2026-08-19T05:59:00.000Z");
 
 describe("singaporeDate", () => {
+  it("closes submissions exactly at Singapore midnight for a UTC-midnight row", () => {
+    const event = new Date("2026-03-09T00:00:00Z");
+    assert.equal(
+      submissionsClosed(event, new Date("2026-03-08T15:59:59.999Z")),
+      false,
+    );
+    assert.equal(
+      submissionsClosed(event, new Date("2026-03-08T16:00:00Z")),
+      true,
+    );
+  });
+
+  for (const [day, next] of [
+    ["2026-03-08", "2026-03-09"],
+    ["2026-11-01", "2026-11-02"],
+  ] as const) {
+    it(`keeps Singapore midnight across the Los Angeles DST change on ${day}`, () => {
+      const event = new Date(`${day}T00:00:00Z`);
+      const midnight = new Date(`${day}T16:00:00Z`);
+      assert.deepEqual(addSingaporeDays(event, 1), midnight);
+      assert.equal(singaporeDateKey(midnight), next);
+      assert.equal(
+        getDaysAgoLabel(event, new Date(midnight.getTime() - 1)),
+        "today",
+      );
+      assert.equal(getDaysAgoLabel(event, midnight), "1 day ago");
+    });
+  }
+
   it("labels mixed stored timestamps on Singapore calendar days", () => {
     assert.equal(formatEventDate(SGT_MIDNIGHT_19), "Wed, Aug 19, 2026");
     assert.equal(getDaysAgoLabel(SGT_MIDNIGHT_19, WED_1359_SGT), "today");

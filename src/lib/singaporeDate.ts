@@ -86,6 +86,10 @@ export function isPastEventDay(eventDate: Date, now = new Date()): boolean {
   return singaporeDateKey(now) > singaporeDateKey(eventDate);
 }
 
+export function submissionsClosed(eventDate: Date, now = new Date()): boolean {
+  return now >= toSingaporeMidnight(eventDate);
+}
+
 export function singaporeWeekday(date: Date): number {
   return new Date(`${singaporeDateKey(date)}T00:00:00Z`).getUTCDay();
 }

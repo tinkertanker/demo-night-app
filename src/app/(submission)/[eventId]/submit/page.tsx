@@ -5,7 +5,7 @@ import {
   addSingaporeDays,
   endOfSingaporeDay,
   singaporeWeekday,
-  toSingaporeMidnight,
+  submissionsClosed,
 } from "~/lib/singaporeDate";
 import { type EventConfig } from "~/lib/types/eventConfig";
 import { type CompleteEvent } from "~/server/api/routers/event";
@@ -87,7 +87,7 @@ export default async function SubmitDemoPage({
       return <SubmitDemoMessagePage success={false} event={event} />;
     }
   } else if (DEADLINE === SubmissionDeadline.DAY_OF_EVENT) {
-    if (new Date() > toSingaporeMidnight(event.date)) {
+    if (submissionsClosed(event.date)) {
       return <SubmitDemoMessagePage success={false} event={event} />;
     }
   }

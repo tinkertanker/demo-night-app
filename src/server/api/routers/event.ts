@@ -15,6 +15,7 @@ import {
   normalizeJoinCode,
 } from "~/lib/joinCode";
 import {
+  endOfSingaporeDay,
   singaporeCalendarDaysBetween,
   toSingaporeMidnight,
 } from "~/lib/singaporeDate";
@@ -77,7 +78,7 @@ export const eventRouter = createTRPCRouter({
     )
     .query(async ({ input }): Promise<CompleteEvent[]> => {
       const events = await db.event.findMany({
-        where: { date: { lte: new Date() } },
+        where: { date: { lte: endOfSingaporeDay(new Date()) } },
         select: completeEventSelect,
         orderBy: { date: "desc" },
         take: input?.limit,
