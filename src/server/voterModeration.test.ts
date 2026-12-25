@@ -229,9 +229,13 @@ describe("investor eligibility", () => {
       await caller.vote.getTotalInvestments.query({ eventId, awardId }),
       { [secondDemoId]: 45_000 },
     );
-    assert.deepEqual(await admin.award.getVotes.query(awardId), [
-      { attendeeId: secondAttendeeId, demoId: secondDemoId, amount: 45_000 },
-    ]);
+    assert.deepEqual(await admin.award.getVotes.query(awardId), {
+      demos: [{ demoId: secondDemoId, votes: 1, amount: 45_000 }],
+      votes: 1,
+      voters: 1,
+      investors: 1,
+      allocations: 1,
+    });
     assert.equal(
       (await caller.demo.getStats.query({ id: demoId, secret: demo.secret }))
         .totalMoneyRaised,
@@ -409,7 +413,13 @@ describe("investor eligibility", () => {
       await caller.vote.getTotalInvestments.query({ eventId, awardId }),
       {},
     );
-    assert.deepEqual(await admin.award.getVotes.query(awardId), []);
+    assert.deepEqual(await admin.award.getVotes.query(awardId), {
+      demos: [],
+      votes: 0,
+      voters: 0,
+      investors: 0,
+      allocations: 0,
+    });
   });
 
   it("requires admin authentication and event membership for moderation", async () => {
@@ -1199,7 +1209,7 @@ describe("voting modes and shared postcards", () => {
         .totalMoneyRaised,
       0,
     );
-    assert.equal((await admin.award.getVotes.query(awardId)).length, 1);
+    assert.equal((await admin.award.getVotes.query(awardId)).votes, 1);
     assert.equal(
       (await caller.vote.all.query({ eventId, attendeeId }))[0]!.amount,
       1,

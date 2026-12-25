@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import {
-  attendeeNameSchema,
-  duplicateVoterIds,
-  investmentParticipation,
-} from "~/lib/voters";
+import { attendeeNameSchema, duplicateVoterIds } from "~/lib/voters";
 
 describe("voter names", () => {
   it("rejects whitespace but accepts single-word and non-Latin names", () => {
@@ -28,25 +24,5 @@ describe("voter names", () => {
       ]),
       new Set(["one", "two", "six", "seven"]),
     );
-  });
-});
-
-describe("investment participation", () => {
-  it("counts one investor across multiple pitches, ignoring cleared or zero allocations", () => {
-    assert.deepEqual(
-      investmentParticipation([
-        { attendeeId: "one", demoId: "a", amount: 25_000 },
-        { attendeeId: "one", demoId: "b", amount: 75_000 },
-        { attendeeId: "two", demoId: "b", amount: 10_000 },
-        { attendeeId: "three", demoId: "a", amount: 0 },
-        { attendeeId: "four", demoId: null, amount: 50_000 },
-        { attendeeId: "five", demoId: "b", amount: null },
-      ]),
-      { investors: 2, allocations: 3 },
-    );
-    assert.deepEqual(investmentParticipation([]), {
-      investors: 0,
-      allocations: 0,
-    });
   });
 });
