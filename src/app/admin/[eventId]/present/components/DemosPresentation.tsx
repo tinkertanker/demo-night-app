@@ -28,6 +28,12 @@ export default function DemosPresentation() {
     },
   );
   // const { feedback, refetch: refetchFeedback } = useMockFeedback();
+  const sortedFeedback = useMemo(
+    () =>
+      feedback &&
+      [...feedback].sort((a, b) => feedbackScore(b) - feedbackScore(a)),
+    [feedback],
+  );
 
   const demo = event.demos.find(
     (demo) => demo.id === currentEvent.currentDemoId,
@@ -63,11 +69,9 @@ export default function DemosPresentation() {
       </div>
       <ul className="z-10 flex max-h-screen flex-col gap-4 overflow-auto p-8">
         <AnimatePresence>
-          {feedback
-            ?.sort((a, b) => feedbackScore(b) - feedbackScore(a))
-            .map((feedback) => (
-              <FeedbackItem key={feedback.id} feedback={feedback} />
-            ))}
+          {sortedFeedback?.map((feedback) => (
+            <FeedbackItem key={feedback.id} feedback={feedback} />
+          ))}
         </AnimatePresence>
       </ul>
       <div className="z-3 pointer-events-none fixed inset-0">
