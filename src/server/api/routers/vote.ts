@@ -353,7 +353,7 @@ async function checkVote(
 
   // The vote's award, project and voter belong to the event
   const award = row.awards.find((award) => award.id === input.awardId);
-  if (!award || (input.demoId && !row.demoInEvent) || !row.voterInEvent) {
+  if (!award || (!!input.demoId && !row.demoInEvent) || !row.voterInEvent) {
     throw new TRPCError({
       code: "BAD_REQUEST",
       message: "Vote does not belong to this event",
