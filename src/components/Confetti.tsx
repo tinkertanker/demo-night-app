@@ -124,8 +124,13 @@ export function LogoConfetti({ run = true }: { run?: boolean }) {
       return new Promise<HTMLImageElement>((resolve) => {
         const img = new Image();
         img.onload = () => resolve(img);
-        // currentSrc is the srcset entry the page picked (already cached)
-        img.src = logoEl.currentSrc || logoEl.src;
+        // Reuse the srcset entry the page picked (currentSrc), which is only
+        // known once it loads. Lazy stickers may never load, so use src.
+        const copy = () => {
+          img.src = logoEl.currentSrc || logoEl.src;
+        };
+        if (logoEl.complete || logoEl.loading === "lazy") copy();
+        else logoEl.addEventListener("load", copy, { once: true });
       });
     });
 
