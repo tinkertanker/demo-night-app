@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
 import { db } from "~/server/db";
-import { countedVotesWhere } from "~/server/voterEligibility";
+import { emptyVoteSummary, getVoteSummary } from "~/server/voterEligibility";
 import { lockVotingEvent } from "~/server/votingLock";
 
 export const awardRouter = createTRPCRouter({
@@ -12,20 +12,13 @@ export const awardRouter = createTRPCRouter({
     .input(z.string().nullable())
     .query(async ({ input }) => {
       if (!input) {
-        return [];
+        return emptyVoteSummary();
       }
       const award = await db.award.findUniqueOrThrow({
         where: { id: input },
         select: { eventId: true },
       });
-      return db.vote.findMany({
-        where: { awardId: input, ...countedVotesWhere(award.eventId) },
-        select: {
-          attendeeId: true,
-          demoId: true,
-          amount: true,
-        },
-      });
+      return getVoteSummary(input, award.eventId);
     }),
   upsert: protectedProcedure
     .input(

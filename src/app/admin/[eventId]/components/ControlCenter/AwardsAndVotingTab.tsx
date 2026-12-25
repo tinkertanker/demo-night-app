@@ -20,7 +20,6 @@ import { EventPhase } from "~/lib/types/currentEvent";
 import { type EventConfig } from "~/lib/types/eventConfig";
 import { votingSettings } from "~/lib/types/eventConfig";
 import { cn } from "~/lib/utils";
-import { investmentParticipation } from "~/lib/voters";
 import { api } from "~/trpc/react";
 
 import { Button } from "~/components/ui/button";
@@ -106,11 +105,9 @@ export default function AwardsAndVotingTab() {
         .filter((demo) => demo.votable !== false)
         .map((demo) => [demo.id, 0]),
     );
-    votes?.forEach((vote) => {
-      if (!vote.demoId) return;
+    votes.demos.forEach((demo) => {
       // For pitch nights, sum investment amounts; for demo nights, count votes
-      const value = settings.weighted ? vote.amount ?? 0 : 1;
-      map.set(vote.demoId, (map.get(vote.demoId) ?? 0) + value);
+      map.set(demo.demoId, settings.weighted ? demo.amount : demo.votes);
     });
     return map;
   }, [event, votes, settings.weighted]);
@@ -314,7 +311,6 @@ export default function AwardsAndVotingTab() {
   );
 
   const votesLabel = settings.weighted ? settings.label : "Votes";
-  const participation = investmentParticipation(votes ?? []);
   const votesPanel = (
     <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 bg-background md:min-w-[300px]">
       <div className="flex shrink-0 flex-col items-start gap-1">
@@ -341,8 +337,8 @@ export default function AwardsAndVotingTab() {
         </div>
         <p className="text-sm text-muted-foreground">
           {settings.weighted
-            ? `${participation.investors} ${settings.financial ? "investors" : "supporters"} · ${participation.allocations} allocations`
-            : `${new Set(votes?.map((vote) => vote.attendeeId)).size} voters · ${votes?.length ?? 0} votes`}
+            ? `${votes?.investors ?? 0} ${settings.financial ? "investors" : "supporters"} · ${votes?.allocations ?? 0} allocations`
+            : `${votes?.voters ?? 0} voters · ${votes?.votes ?? 0} votes`}
         </p>
         <form
           className="flex w-full items-center gap-2"
