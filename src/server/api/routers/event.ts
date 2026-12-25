@@ -830,24 +830,27 @@ async function readLiveEvent(eventId: string) {
 // Every attendee phone polls getLiveActive every LIVE_REFRESH_INTERVAL (5s) and
 // gets the same answer, so each server process (each Workers isolate) reuses it
 // for LIVE_ACTIVE_CACHE_MS: N phones cost about one read per TTL instead of N.
-// A phone sees a change within TTL + one poll. Writers in the same process clear
-// the cache; other isolates catch up when their entry expires. Organiser views
-// read getLiveEvent, which is not cached. Held on globalThis so Next.js server
-// bundles share one cache. Only settled values are kept: workerd can't share
-// one request's I/O promise with another request.
+// While one request refreshes an expired answer, the others keep getting it for
+// up to LIVE_ACTIVE_STALE_MS more instead of all querying at once. A phone sees
+// a change within TTL + stale window + one poll. Writers in the same process
+// clear the cache; other isolates catch up when their entry expires. Organiser
+// views read getLiveEvent, which is not cached. Held on globalThis so Next.js
+// server bundles share one cache. Requests share settled values, not pending
+// reads: workerd can't hand one request's I/O to another.
 const LIVE_ACTIVE_CACHE_MS = 2_000;
+const LIVE_ACTIVE_STALE_MS = 1_000;
 
 type LiveActiveEvent = Awaited<ReturnType<typeof readLiveActiveEventFromDb>>;
-const liveActiveCache = ((
-  globalThis as { liveActiveCache?: LiveActiveCache }
-).liveActiveCache ??= {
-  generation: 0,
-  entries: new Map(),
-});
 type LiveActiveCache = {
   generation: number;
-  entries: Map<string, { expiresAt: number; value: LiveActiveEvent }>;
+  entries: Map<
+    string,
+    { value: LiveActiveEvent; freshUntil: number; refreshing: boolean }
+  >;
 };
+const liveActiveCache = ((
+  globalThis as { liveActiveCache?: LiveActiveCache }
+).liveActiveCache ??= { generation: 0, entries: new Map() });
 
 function invalidateLiveActiveCache() {
   liveActiveCache.generation++;
@@ -855,18 +858,31 @@ function invalidateLiveActiveCache() {
 }
 
 async function readLiveActiveEvent(eventId: string) {
+  const now = Date.now();
   const cached = liveActiveCache.entries.get(eventId);
-  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  if (
+    cached &&
+    (now < cached.freshUntil ||
+      (cached.refreshing && now < cached.freshUntil + LIVE_ACTIVE_STALE_MS))
+  )
+    return cached.value;
 
   const generation = liveActiveCache.generation;
-  const value = await readLiveActiveEventFromDb(eventId);
+  if (cached) cached.refreshing = true;
+  let value: LiveActiveEvent;
+  try {
+    value = await readLiveActiveEventFromDb(eventId);
+  } finally {
+    if (cached) cached.refreshing = false;
+  }
   // Skip storing a read that raced a write in this process
   if (generation === liveActiveCache.generation) {
     // Ids come from the public input; bound what unknown ones can hold
     if (liveActiveCache.entries.size >= 1_000) liveActiveCache.entries.clear();
     liveActiveCache.entries.set(eventId, {
-      expiresAt: Date.now() + LIVE_ACTIVE_CACHE_MS,
       value,
+      freshUntil: Date.now() + LIVE_ACTIVE_CACHE_MS,
+      refreshing: false,
     });
   }
   return value;
