@@ -1,7 +1,9 @@
+import { Prisma } from "@prisma/client";
 import {
   type TRPCClientError,
   createTRPCProxyClient,
   httpBatchLink,
+  httpLink,
 } from "@trpc/client";
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
@@ -37,6 +39,10 @@ const caller = createTRPCProxyClient<AppRouter>({
   links: [
     httpBatchLink({ url: `${baseUrl}/api/trpc`, transformer: SuperJSON }),
   ],
+});
+// One HTTP request per call, so concurrent calls really run concurrently.
+const unbatched = createTRPCProxyClient<AppRouter>({
+  links: [httpLink({ url: `${baseUrl}/api/trpc`, transformer: SuperJSON })],
 });
 const admin = createTRPCProxyClient<AppRouter>({
   links: [
@@ -97,9 +103,7 @@ afterEach(async () => {
     await admin.event.setLive.mutate({ eventId: id, live: false });
   }
   await db.event.deleteMany({ where: { id: { in: [eventId, otherEventId] } } });
-  await db.attendee.deleteMany({
-    where: { id: { in: [attendeeId, secondAttendeeId] } },
-  });
+  await db.attendee.deleteMany({ where: { id: { startsWith: prefix } } });
 });
 
 after(async () => {
@@ -1257,5 +1261,177 @@ describe("attendee live state", () => {
 
     await admin.event.setLive.mutate({ eventId, live: true });
     assert.equal((await poll())!.phase, EventPhase.Demos);
+  });
+});
+
+// Votes by different attendees run in parallel (see lockVotingEvent), so these
+// check that one attendee's rules still hold under concurrency and that admin
+// changes still exclude every vote.
+describe("concurrent voting", () => {
+  it("never exceeds one voter's allowance under many concurrent requests", async () => {
+    await db.attendee.update({
+      where: { id: attendeeId },
+      data: { name: "Ada Lovelace" },
+    });
+    const demoIds = Array.from({ length: 12 }, (_, i) => `${prefix}-demo-${i}`);
+    await db.demo.createMany({
+      data: demoIds.map((id, i) => ({
+        id,
+        eventId,
+        name: `Pitch ${i}`,
+        index: i + 2,
+      })),
+    });
+    const results = await Promise.allSettled(
+      Array.from({ length: 36 }, (_, i) =>
+        unbatched.vote.upsert.mutate({
+          eventId,
+          attendeeId,
+          awardId,
+          demoId: demoIds[i % demoIds.length]!,
+          amount: 20_000,
+        }),
+      ),
+    );
+    for (const result of results)
+      if (result.status === "rejected")
+        assert.match(String(result.reason), /over your allowance/);
+    const votes = await db.vote.findMany({ where: { eventId, attendeeId } });
+    // Five distinct projects fill the $100k allowance in any order.
+    assert.equal(votes.length, 5);
+    assert.equal(
+      votes.reduce((sum, vote) => sum + (vote.amount ?? 0), 0),
+      100_000,
+    );
+  });
+
+  it("accepts no vote after an exclusion or phase change returns", async () => {
+    const voters = Array.from({ length: 8 }, (_, i) => `${prefix}-voter-${i}`);
+    await db.attendee.createMany({
+      data: voters.map((id, i) => ({ id, name: `Voter ${i}` })),
+    });
+    await db.event.update({
+      where: { id: eventId },
+      data: { attendees: { connect: voters.map((id) => ({ id })) } },
+    });
+    const snapshot = (where: Prisma.VoteWhereInput) =>
+      db.vote.findMany({
+        where: { eventId, ...where },
+        select: { id: true, amount: true, updatedAt: true },
+        orderBy: { id: "asc" },
+      });
+
+    // When the admin calls returned
+    const returned: { excluded?: number; closed?: number } = {};
+    const late: { voter: number; error?: string }[] = [];
+    let firstVote!: () => void;
+    const voting = new Promise<void>((resolve) => (firstVote = resolve));
+    const burst = Promise.all(
+      voters.map(async (voter, w) => {
+        let afterClose = 0;
+        for (let i = 0; afterClose < 3 && i < 500; i++) {
+          const sentAt = performance.now();
+          const result = await unbatched.vote.upsert
+            .mutate({
+              eventId,
+              attendeeId: voter,
+              awardId,
+              demoId: w % 2 ? demoId : secondDemoId,
+              amount: i % 2 ? 10_000 : 20_000,
+            })
+            .then(
+              () => undefined,
+              (error: Error) => error.message,
+            );
+          if (result === undefined) firstVote();
+          const sentAfter = w === 0 ? returned.excluded : returned.closed;
+          if (sentAfter !== undefined && sentAt > sentAfter)
+            late.push({ voter: w, error: result });
+          if (returned.closed !== undefined && sentAt > returned.closed)
+            afterClose++;
+        }
+      }),
+    );
+
+    await voting;
+    await admin.attendee.setVoterExcluded.mutate({
+      eventId,
+      attendeeId: voters[0]!,
+      excluded: true,
+    });
+    returned.excluded = performance.now();
+    const excludedVotes = await snapshot({ attendeeId: voters[0] });
+    await admin.event.updateLiveState.mutate({
+      eventId,
+      phase: EventPhase.Results,
+    });
+    returned.closed = performance.now();
+    const closedVotes = await snapshot({});
+    await burst;
+
+    assert.ok(late.length >= voters.length * 3);
+    for (const { voter, error } of late)
+      assert.match(
+        error ?? "accepted",
+        voter === 0 ? /excluded|closed/ : /closed/,
+      );
+    assert.deepEqual(await snapshot({ attendeeId: voters[0] }), excludedVotes);
+    assert.deepEqual(await snapshot({}), closedVotes);
+  });
+
+  it("finds the voter tables the vote check queries directly", async () => {
+    // vote.upsert's checkVote reads Prisma's implicit many-to-many tables by
+    // name, where column A is the Attendee and B the Event.
+    const attendee = Prisma.dmmf.datamodel.models.find(
+      (model) => model.name === "Attendee",
+    );
+    const relation = (field: string) =>
+      attendee?.fields.find((f) => f.name === field)?.relationName;
+    assert.equal(relation("events"), "AttendeeToEvent");
+    assert.equal(relation("excludedFromEvents"), "ExcludedVoters");
+    const keys = await db.$queryRaw<
+      { table: string; column: string; target: string }[]
+    >`
+      SELECT t.relname::text AS "table", a.attname::text AS "column", r.relname::text AS "target"
+      FROM pg_constraint c
+      JOIN pg_class t ON t.oid = c.conrelid
+      JOIN pg_class r ON r.oid = c.confrelid
+      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+      WHERE c.contype = 'f'
+        AND t.relname IN ('_AttendeeToEvent', '_ExcludedVoters')
+      ORDER BY 1, 2
+    `;
+    assert.deepEqual(keys, [
+      { table: "_AttendeeToEvent", column: "A", target: "Attendee" },
+      { table: "_AttendeeToEvent", column: "B", target: "Event" },
+      { table: "_ExcludedVoters", column: "A", target: "Attendee" },
+      { table: "_ExcludedVoters", column: "B", target: "Event" },
+    ]);
+
+    // And the check reads them correctly: a member votes, a non-member and an
+    // excluded member are refused.
+    await db.attendee.update({
+      where: { id: attendeeId },
+      data: { name: "Ada Lovelace" },
+    });
+    await db.attendee.create({
+      data: { id: secondAttendeeId, name: "Grace Hopper" },
+    });
+    const vote = (id: string) =>
+      caller.vote.upsert.mutate({
+        eventId,
+        attendeeId: id,
+        awardId,
+        demoId,
+        amount: 10_000,
+      });
+    await assert.rejects(vote(secondAttendeeId), /does not belong/);
+    await vote(attendeeId);
+    await admin.attendee.setVoterExcluded.mutate({
+      eventId,
+      attendeeId,
+      excluded: true,
+    });
+    await assert.rejects(vote(attendeeId), /excluded/);
   });
 });
