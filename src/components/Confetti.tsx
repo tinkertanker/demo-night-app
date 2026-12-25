@@ -124,7 +124,8 @@ export function LogoConfetti({ run = true }: { run?: boolean }) {
       return new Promise<HTMLImageElement>((resolve) => {
         const img = new Image();
         img.onload = () => resolve(img);
-        img.src = logoEl.src;
+        // currentSrc is the srcset entry the page picked (already cached)
+        img.src = logoEl.currentSrc || logoEl.src;
       });
     });
 

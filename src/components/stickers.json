@@ -1,0 +1,22 @@
+{
+  "widths": [48, 64, 96, 128, 192, 256, 384, 512],
+  "versions": {
+    "crashed": "34606ce0",
+    "face": "5c176dc1",
+    "facepalm": "f85d44bb",
+    "fingerguns": "4cd47cac",
+    "gasp": "aa7b2686",
+    "greetings": "cbf8e4ff",
+    "handraise": "108b9d83",
+    "hands-on-hips": "cfee53e9",
+    "happy": "88068a1a",
+    "heart": "46a8bafc",
+    "jumping-for-joy": "d56b7706",
+    "ok": "befe3dea",
+    "palm-open": "4460d4da",
+    "salute": "06630230",
+    "thumbsup": "cd0e6780",
+    "wrong": "eaea7982",
+    "yay": "87441e58"
+  }
+}

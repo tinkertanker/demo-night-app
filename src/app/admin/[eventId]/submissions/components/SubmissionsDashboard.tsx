@@ -10,18 +10,17 @@ import {
   ShareIcon,
   StarIcon,
 } from "lucide-react";
-import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
-import { getBrandingClient } from "~/lib/branding";
 import { escapeCsvField } from "~/lib/csvUtils";
 import { formatEventDate } from "~/lib/singaporeDate";
 import { statusScore } from "~/lib/types/submissionStatus";
 import { cn } from "~/lib/utils";
 import { api } from "~/trpc/react";
 
+import Sticker from "~/components/Sticker";
 import SubmissionStatusBadge from "~/components/SubmissionStatusBadge";
 import { Button } from "~/components/ui/button";
 import {
@@ -81,7 +80,6 @@ export default function SubmissionsDashboard({
   event: Event;
   isAdmin: boolean;
 }) {
-  const branding = getBrandingClient();
   const { data: submissions, refetch } = api.submission.all.useQuery({
     eventId: initialEvent.id,
     secret: initialEvent.secret,
@@ -207,15 +205,7 @@ export default function SubmissionsDashboard({
         <ResizablePanel defaultSize={50} minSize={30}>
           <div className="flex min-h-12 flex-row items-end justify-between space-y-0 pb-2">
             <div className="flex items-end gap-2">
-              {!isAdmin && (
-                <Image
-                  src={branding.logoPath}
-                  alt="logo"
-                  width={40}
-                  height={40}
-                  className="-ml-1"
-                />
-              )}
+              {!isAdmin && <Sticker name="face" size={40} className="-ml-1" />}
               <div className="flex items-center justify-start gap-2">
                 <h2 className="line-clamp-1 text-2xl font-semibold">
                   Submissions ({submissions?.length ?? 0})
@@ -310,13 +300,7 @@ export default function SubmissionsDashboard({
                     </Button>
                   </HoverCardTrigger>
                   <HoverCardContent className="flex w-auto max-w-lg flex-row items-center gap-2">
-                    <Image
-                      src={branding.logoPath}
-                      alt="logo"
-                      width={40}
-                      height={40}
-                      className="-ml-1"
-                    />
+                    <Sticker name="face" size={40} className="-ml-1" />
                     <div className="flex flex-col items-start">
                       <div className="flex items-center">
                         <div className="line-clamp-1 text-base font-bold leading-6">
