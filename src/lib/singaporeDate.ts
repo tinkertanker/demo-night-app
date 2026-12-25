@@ -4,13 +4,16 @@ export const SINGAPORE_TIME_ZONE = "Asia/Singapore";
 const MS_PER_DAY = 86_400_000;
 const DATE_KEY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+// Creating an Intl.DateTimeFormat is far slower than using one
+const dateKeyFormat = new Intl.DateTimeFormat("en-CA", {
+  timeZone: SINGAPORE_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
 export function singaporeDateKey(date: Date): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: SINGAPORE_TIME_ZONE,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
+  return dateKeyFormat.format(date);
 }
 
 export function singaporeMidnight(dateKey: string): Date {
