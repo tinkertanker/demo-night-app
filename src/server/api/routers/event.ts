@@ -293,48 +293,71 @@ export const eventRouter = createTRPCRouter({
       }
     }),
   allAdmin: protectedProcedure.query(async () => {
-    const events = await db.event.findMany({
-      orderBy: { date: "desc" },
-      select: {
-        id: true,
-        name: true,
-        date: true,
-        url: true,
-        config: true,
-        secret: true,
-        livePhase: true,
-        joinCode: true,
-        _count: {
-          select: {
-            demos: true,
-            attendees: true,
+    // Attendee counts come from the join table directly: Prisma's
+    // `_count.attendees` joins every Attendee row to it.
+    const [events, attendeeCounts] = await Promise.all([
+      db.event.findMany({
+        orderBy: { date: "desc" },
+        select: {
+          id: true,
+          name: true,
+          date: true,
+          url: true,
+          config: true,
+          secret: true,
+          livePhase: true,
+          joinCode: true,
+          _count: {
+            select: {
+              demos: true,
+            },
           },
         },
-      },
-    });
+      }),
+      db.$queryRaw<{ eventId: string; count: number }[]>`
+        SELECT "B" AS "eventId", count(*)::int AS "count"
+        FROM "_AttendeeToEvent"
+        GROUP BY "B"
+      `,
+    ]);
+    const attendeesByEvent = new Map(
+      attendeeCounts.map((row) => [row.eventId, row.count]),
+    );
     return events.map((event) => ({
       ...event,
       config: eventConfigSchema.parse(event.config),
+      _count: {
+        ...event._count,
+        attendees: attendeesByEvent.get(event.id) ?? 0,
+      },
     }));
   }),
   getAdmin: protectedProcedure
     .input(z.string())
     .query(async ({ input }): Promise<AdminEvent | null> => {
-      const event = await db.event.findUnique({
-        where: { id: input },
-        include: {
-          demos: { orderBy: { index: "asc" } },
-          awards: { orderBy: { index: "asc" } },
-          _count: {
-            select: {
-              attendees: true,
-              eventFeedback: true,
-            },
+      // Counted separately: Prisma's `_count` on these relations groups the
+      // rows of every event, then keeps this one.
+      const [event, attendeeCount, eventFeedback] = await Promise.all([
+        db.event.findUnique({
+          where: { id: input },
+          include: {
+            demos: { orderBy: { index: "asc" } },
+            awards: { orderBy: { index: "asc" } },
           },
-        },
-      });
+        }),
+        db.$queryRaw<[{ count: number }]>`
+          SELECT count(*)::int AS "count"
+          FROM "_AttendeeToEvent"
+          WHERE "B" = ${input}
+        `,
+        db.eventFeedback.count({ where: { eventId: input } }),
+      ]);
       return event
-        ? { ...event, config: eventConfigSchema.parse(event.config) }
+        ? {
+            ...event,
+            _count: { attendees: attendeeCount[0].count, eventFeedback },
+            config: eventConfigSchema.parse(event.config),
+          }
         : null;
     }),
   setLive: protectedProcedure
