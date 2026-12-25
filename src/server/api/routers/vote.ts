@@ -327,12 +327,7 @@ async function checkVote(
     WHERE e."id" = ${input.eventId}
   `;
   if (!row) {
-    // Throw the same not-found error as the separate checks did
-    await prisma.event.findUniqueOrThrow({
-      where: { id: input.eventId },
-      select: { id: true },
-    });
-    throw new Error("Event not found");
+    throw new TRPCError({ code: "NOT_FOUND", message: "Event not found" });
   }
 
   // assertVotingIsOpen

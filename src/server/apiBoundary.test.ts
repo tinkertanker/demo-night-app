@@ -126,6 +126,21 @@ describe("Singapore event dates", () => {
   });
 });
 
+describe("vote API boundaries", () => {
+  it("reports a vote for a missing event as not found", async () => {
+    await assert.rejects(
+      publicClient.vote.upsert.mutate({
+        eventId: `${prefix}-missing`,
+        attendeeId: `${prefix}-attendee`,
+        awardId: `${prefix}-award`,
+        demoId: null,
+      }),
+      (error: any) =>
+        error.data?.httpStatus === 404 && error.message === "Event not found",
+    );
+  });
+});
+
 describe("submission API boundaries", () => {
   it("rejects closed intake without writing, while accepting a future event", async () => {
     await assert.rejects(
