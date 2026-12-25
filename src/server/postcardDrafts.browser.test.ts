@@ -106,11 +106,16 @@ it("preserves a newer postcard across an old save, phase remount and reload", as
     await db.liveEvent.update({ where: { eventId: id }, data: { phase: 2 } });
     browser("wait", "--text", "Feedback postcards");
     browser("find", "role", "button", "click", "--name", "Feedback postcards");
-    // Wait for the exiting Demos workspace to unmount, not an arbitrary sleep.
+    // Wait for the exiting Demos workspace to unmount and the postcard panel
+    // (a sibling of the tab buttons) to hold the only textarea.
     browser(
       "wait",
       "--fn",
-      `document.querySelectorAll('${likedSelector}').length === 1`,
+      `(() => {
+        const tab = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Feedback postcards');
+        const boxes = document.querySelectorAll('${likedSelector}');
+        return boxes.length === 1 && !!tab?.parentElement?.parentElement?.contains(boxes[0]);
+      })()`,
     );
     browser("fill", likedSelector, newText);
     assert.equal(draft()[demoId].liked, newText);

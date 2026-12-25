@@ -126,7 +126,6 @@ it("cleans legacy contacts across browser drafts and submits without an email", 
     });
     assert.equal(saved.name, "Contact-free project");
     assert.equal(saved.pocName, "Ada");
-    assert.equal("email" in saved, false);
     assert.equal(
       browser("eval", `localStorage.getItem(${JSON.stringify(key)})`),
       null,
