@@ -7,9 +7,12 @@ import {
 import { type Adapter } from "next-auth/adapters";
 import GoogleProvider from "next-auth/providers/google";
 
+import { AUTH_SESSION_COOKIE } from "~/lib/auth-cookies";
+
+import { stickerSrc } from "~/components/Sticker";
+
 import { db } from "./db";
 import { env } from "~/env";
-import { AUTH_SESSION_COOKIE } from "~/lib/auth-cookies";
 
 /**
  * Module augmentation for `next-auth` types. Allows us to add custom properties to the `session`
@@ -88,7 +91,7 @@ export const authOptions: NextAuthOptions = {
     error: "/auth/error",
   },
   theme: {
-    logo: "/images/stickers/greetings.png",
+    logo: stickerSrc("greetings", 256),
     colorScheme: "light",
   },
 };
