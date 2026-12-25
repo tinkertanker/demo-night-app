@@ -55,9 +55,14 @@ const submission = {
 };
 
 before(async () => {
-  // An interrupted earlier run can leave its fixture admin behind.
+  // An interrupted run of a server test can leave its fixture admin behind.
+  // Remove only those, so any other admin still fails the check below.
   await db.admin.deleteMany({
-    where: { email: { contains: "-test-", endsWith: "@example.com" } },
+    where: {
+      OR: ["boundary", "voter", "scrub", "submissions"].map((name) => ({
+        email: { startsWith: `${name}-test-`, endsWith: "@example.com" },
+      })),
+    },
   });
   assert.equal(
     await db.admin.count(),
