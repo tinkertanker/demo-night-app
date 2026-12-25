@@ -10,7 +10,50 @@ import SuperJSON from "superjson";
 import { pauseQueriesWhenIdle } from "~/lib/liveQuery";
 import { type AppRouter } from "~/server/api/root";
 
-const createQueryClient = () => new QueryClient();
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" &&
+  value !== null &&
+  Object.getPrototypeOf(value) === Object.prototype;
+
+/**
+ * React Query's default structural sharing (replaceEqualDeep) never treats
+ * Dates as equal, so any polled result containing a Date gets a new identity
+ * on every refetch and re-renders all consumers. This version keeps equal
+ * Dates, and therefore unchanged objects and arrays, in place.
+ */
+function replaceEqualDeepWithDates(a: unknown, b: unknown): unknown {
+  if (a === b) return a;
+  if (a instanceof Date && b instanceof Date) {
+    return a.getTime() === b.getTime() ? a : b;
+  }
+  if (Array.isArray(a) && Array.isArray(b)) {
+    const copy = b.map((item, i) => replaceEqualDeepWithDates(a[i], item));
+    return a.length === b.length && copy.every((item, i) => item === a[i])
+      ? a
+      : copy;
+  }
+  if (isPlainObject(a) && isPlainObject(b)) {
+    const aKeys = Object.keys(a);
+    const bKeys = Object.keys(b);
+    const copy: Record<string, unknown> = {};
+    let equalItems = 0;
+    for (const key of bKeys) {
+      copy[key] = replaceEqualDeepWithDates(a[key], b[key]);
+      if (copy[key] === a[key] && key in a) equalItems++;
+    }
+    return aKeys.length === bKeys.length && equalItems === aKeys.length
+      ? a
+      : copy;
+  }
+  return b;
+}
+
+const createQueryClient = () =>
+  new QueryClient({
+    defaultOptions: {
+      queries: { structuralSharing: replaceEqualDeepWithDates },
+    },
+  });
 
 let clientQueryClientSingleton: QueryClient | undefined = undefined;
 const getQueryClient = () => {

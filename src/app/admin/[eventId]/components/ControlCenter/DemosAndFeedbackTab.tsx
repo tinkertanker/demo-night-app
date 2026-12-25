@@ -71,7 +71,7 @@ export default function DemosAndFeedbackTab() {
 
   const scoredFeedback = useMemo(() => {
     if (!feedback) return [];
-    return feedback.sort((a, b) => feedbackScore(b) - feedbackScore(a));
+    return [...feedback].sort((a, b) => feedbackScore(b) - feedbackScore(a));
   }, [feedback]);
 
   const updateCurrentEventStateMutation =
