@@ -1,16 +1,19 @@
+import { type Prisma } from "@prisma/client";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 
 import { stickerAwardId } from "~/lib/types/award";
-import { votingSettings } from "~/lib/types/eventConfig";
+import { eventConfigSchema, votingSettings } from "~/lib/types/eventConfig";
+import { attendeeNameSchema } from "~/lib/voters";
 import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
 import { db } from "~/server/db";
 import { EventPhase, getLiveEvent } from "~/server/liveEvent";
 import {
+  assertEligible,
   assertVoterCanVote,
   countedVotesWhere,
 } from "~/server/voterEligibility";
-import { lockVotingEvent } from "~/server/votingLock";
+import { lockVoter } from "~/server/votingLock";
 
 export const voteRouter = createTRPCRouter({
   all: publicProcedure
@@ -40,16 +43,9 @@ export const voteRouter = createTRPCRouter({
     .mutation(async ({ input }) => {
       try {
         return await db.$transaction(async (prisma) => {
-          await lockVotingEvent(prisma, input.eventId);
-          await assertVotingIsOpen(prisma, input.eventId);
-          await assertVoteBelongsToEvent(prisma, input);
-          await assertVoterCanVote(prisma, input.eventId, input.attendeeId);
-
-          const event = await prisma.event.findUniqueOrThrow({
-            where: { id: input.eventId },
-            select: { config: true },
-          });
-          const settings = votingSettings(event.config);
+          await lockVoter(prisma, input.eventId, input.attendeeId);
+          const { settings, allocatedInEvent, allocatedToAward } =
+            await checkVote(prisma, input);
           if (settings.weighted && input.demoId && input.amount == null) {
             throw badRequest("An allocation amount is required");
           }
@@ -76,21 +72,10 @@ export const voteRouter = createTRPCRouter({
             }
 
             // Check total allocated doesn't exceed $100k for this award
-            const allocated = await prisma.vote.aggregate({
-              where: {
-                eventId: input.eventId,
-                attendeeId: input.attendeeId,
-                ...(settings.mode === "stickers"
-                  ? {}
-                  : { awardId: input.awardId }),
-                NOT: {
-                  demoId: input.demoId, // Exclude current demo to avoid double-counting on update
-                },
-              },
-              _sum: { amount: true },
-            });
-
-            const totalAllocated = allocated._sum.amount ?? 0;
+            const totalAllocated =
+              settings.mode === "stickers"
+                ? allocatedInEvent
+                : allocatedToAward;
 
             if (totalAllocated + input.amount > settings.budget) {
               const remaining = settings.budget - totalAllocated;
@@ -210,7 +195,7 @@ export const voteRouter = createTRPCRouter({
         where: { id: input },
         select: { eventId: true, attendeeId: true },
       });
-      await lockVotingEvent(prisma, vote.eventId);
+      await lockVoter(prisma, vote.eventId, vote.attendeeId);
       await assertVotingIsOpen(prisma, vote.eventId);
       await assertVoterCanVote(prisma, vote.eventId, vote.attendeeId);
       return prisma.vote.delete({
@@ -227,7 +212,7 @@ function badRequest(message: string) {
 }
 
 async function assertVotingIsOpen(
-  prisma: Parameters<typeof lockVotingEvent>[0],
+  prisma: Prisma.TransactionClient,
   eventId: string,
 ) {
   const [event, liveEvent] = await Promise.all([
@@ -257,8 +242,12 @@ async function assertVotingIsOpen(
   }
 }
 
-async function assertVoteBelongsToEvent(
-  prisma: Parameters<typeof lockVotingEvent>[0],
+// The checks of assertVotingIsOpen, the vote's award, project and voter
+// belonging to the event, and assertVoterCanVote, plus the voter's current
+// allocations, in one query: votes queue on the voter's lock, so each round
+// trip while holding it adds to every queued vote's wait.
+async function checkVote(
+  prisma: Prisma.TransactionClient,
   input: {
     eventId: string;
     attendeeId: string;
@@ -267,47 +256,127 @@ async function assertVoteBelongsToEvent(
     amount?: number | null;
   },
 ) {
-  const [awards, demo, attendee] = await Promise.all([
-    prisma.award.findMany({
-      where: { eventId: input.eventId },
-      orderBy: [{ index: "asc" }, { id: "asc" }],
-      select: { id: true, votable: true, winnerRank: true },
-    }),
-    input.demoId
-      ? prisma.demo.findFirst({
-          where: {
-            id: input.demoId,
-            eventId: input.eventId,
-            ...(input.amount === 0 ? {} : { votable: true }),
-          },
-          select: { id: true },
-        })
-      : Promise.resolve({ id: "cleared-vote" }),
-    prisma.attendee.findFirst({
-      where: { id: input.attendeeId, events: { some: { id: input.eventId } } },
+  const [row] = await prisma.$queryRaw<
+    {
+      livePhase: number | null;
+      config: unknown;
+      liveEventPhase: number | null;
+      isLive: boolean;
+      awards: { id: string; votable: boolean; winnerRank: number | null }[];
+      demoInEvent: boolean;
+      voterInEvent: boolean;
+      voterName: string | null;
+      excluded: boolean;
+      allocatedInEvent: number;
+      allocatedToAward: number;
+    }[]
+  >`
+    SELECT
+      e."livePhase",
+      e."config",
+      le."phase" AS "liveEventPhase",
+      le."eventId" IS NOT NULL AS "isLive",
+      COALESCE(
+        (
+          SELECT json_agg(
+            json_build_object('id', a."id", 'votable', a."votable", 'winnerRank', a."winnerRank")
+            ORDER BY a."index", a."id"
+          )
+          FROM "Award" a
+          WHERE a."eventId" = e."id"
+        ),
+        '[]'::json
+      ) AS "awards",
+      EXISTS (
+        SELECT 1 FROM "Demo" d
+        WHERE d."id" = ${input.demoId}::text
+          AND d."eventId" = e."id"
+          AND (${input.amount === 0}::boolean OR d."votable")
+      ) AS "demoInEvent",
+      voter."id" IS NOT NULL AS "voterInEvent",
+      voter."name" AS "voterName",
+      EXISTS (
+        SELECT 1 FROM "_ExcludedVoters" x
+        WHERE x."A" = ${input.attendeeId} AND x."B" = e."id"
+      ) AS "excluded",
+      (
+        SELECT COALESCE(SUM(v."amount"), 0)::int FROM "Vote" v
+        WHERE v."eventId" = e."id"
+          AND v."attendeeId" = ${input.attendeeId}
+          AND v."demoId" IS DISTINCT FROM ${input.demoId}::text
+      ) AS "allocatedInEvent",
+      (
+        SELECT COALESCE(SUM(v."amount"), 0)::int FROM "Vote" v
+        WHERE v."eventId" = e."id"
+          AND v."attendeeId" = ${input.attendeeId}
+          AND v."awardId" = ${input.awardId}
+          AND v."demoId" IS DISTINCT FROM ${input.demoId}::text
+      ) AS "allocatedToAward"
+    FROM "Event" e
+    LEFT JOIN "LiveEvent" le ON le."eventId" = e."id"
+    LEFT JOIN LATERAL (
+      SELECT at."id", at."name"
+      FROM "Attendee" at
+      JOIN "_AttendeeToEvent" ae ON ae."A" = at."id" AND ae."B" = e."id"
+      WHERE at."id" = ${input.attendeeId}
+    ) voter ON true
+    WHERE e."id" = ${input.eventId}
+  `;
+  if (!row) {
+    // Throw the same not-found error as the separate checks did
+    await prisma.event.findUniqueOrThrow({
+      where: { id: input.eventId },
       select: { id: true },
-    }),
-  ]);
+    });
+    throw new Error("Event not found");
+  }
 
-  const award = awards.find((award) => award.id === input.awardId);
-  if (!award || !demo || !attendee) {
+  // assertVotingIsOpen
+  let livePhase = row.livePhase;
+  if (livePhase === null && row.isLive) {
+    livePhase = row.liveEventPhase;
+    await prisma.event.update({
+      where: { id: input.eventId },
+      data: { livePhase },
+    });
+  }
+  if (!row.isLive || livePhase !== EventPhase.Voting) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Voting is closed",
+    });
+  }
+
+  // The vote's award, project and voter belong to the event
+  const award = row.awards.find((award) => award.id === input.awardId);
+  if (!award || (input.demoId && !row.demoInEvent) || !row.voterInEvent) {
     throw new TRPCError({
       code: "BAD_REQUEST",
       message: "Vote does not belong to this event",
     });
   }
-  const event = await prisma.event.findUniqueOrThrow({
-    where: { id: input.eventId },
-    select: { config: true },
-  });
   if (
     !award.votable ||
-    (votingSettings(event.config).mode === "stickers" &&
-      award.id !== stickerAwardId(awards))
+    (votingSettings(row.config).mode === "stickers" &&
+      award.id !== stickerAwardId(row.awards))
   ) {
     throw new TRPCError({
       code: "BAD_REQUEST",
       message: "This award is not open for voting",
     });
   }
+
+  // assertVoterCanVote
+  assertEligible({
+    excluded: row.excluded,
+    nameRequired:
+      eventConfigSchema.parse(row.config).isPitchNight &&
+      !attendeeNameSchema.safeParse(row.voterName).success,
+  });
+
+  return {
+    settings: votingSettings(row.config),
+    allocatedInEvent: row.allocatedInEvent,
+    allocatedToAward: row.allocatedToAward,
+  };
 }

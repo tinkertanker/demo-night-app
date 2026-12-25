@@ -102,7 +102,13 @@ export async function assertVoterCanVote(
   eventId: string,
   attendeeId: string,
 ) {
-  const eligibility = await voterEligibility(prisma, eventId, attendeeId);
+  assertEligible(await voterEligibility(prisma, eventId, attendeeId));
+}
+
+export function assertEligible(eligibility: {
+  excluded: boolean;
+  nameRequired: boolean;
+}) {
   if (eligibility.excluded) {
     throw new TRPCError({
       code: "FORBIDDEN",
