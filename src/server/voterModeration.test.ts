@@ -1149,7 +1149,11 @@ describe("voting modes and shared postcards", () => {
     // Retained category awards have no podium rank; stickers still work without replacing them.
     await db.award.update({
       where: { id: awardId },
-      data: { winnerRank: null, winnerName: "Private historical winner" },
+      data: {
+        winnerRank: null,
+        winnerId: demoId,
+        winnerName: "Private historical winner",
+      },
     });
     await caller.vote.upsert.mutate({
       eventId,
