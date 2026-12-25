@@ -55,6 +55,10 @@ const submission = {
 };
 
 before(async () => {
+  // An interrupted earlier run can leave its fixture admin behind.
+  await db.admin.deleteMany({
+    where: { email: { contains: "-test-", endsWith: "@example.com" } },
+  });
   assert.equal(
     await db.admin.count(),
     0,
