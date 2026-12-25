@@ -1236,3 +1236,26 @@ describe("voting modes and shared postcards", () => {
     );
   });
 });
+
+describe("attendee live state", () => {
+  it("shows the organiser's changes on the next attendee poll", async () => {
+    const poll = () => caller.event.getLiveActive.query(eventId);
+    const { joinCode } = (await poll())!;
+    assert.equal((await poll())!.phase, EventPhase.Voting);
+
+    await admin.event.updateLiveState.mutate({
+      eventId,
+      phase: EventPhase.Demos,
+      currentDemoId: demoId,
+    });
+    assert.equal((await poll())!.phase, EventPhase.Demos);
+    assert.equal((await poll())!.currentDemoId, demoId);
+
+    await admin.event.setLive.mutate({ eventId, live: false });
+    assert.equal(await poll(), null);
+    assert.equal(await caller.event.getLiveByCode.query(joinCode!), null);
+
+    await admin.event.setLive.mutate({ eventId, live: true });
+    assert.equal((await poll())!.phase, EventPhase.Demos);
+  });
+});

@@ -227,6 +227,7 @@ export const eventRouter = createTRPCRouter({
                   prisma,
                 );
               });
+              invalidateLiveActiveCache();
               return { ...res, config: eventConfigSchema.parse(res.config) };
             });
         }
@@ -364,11 +365,13 @@ export const eventRouter = createTRPCRouter({
     .input(z.object({ eventId: z.string(), live: z.boolean() }))
     .mutation(async ({ input }) => {
       if (!input.live) {
-        return db.$transaction(async (prisma) => {
-          await lockCurrentEventState(prisma);
-          await lockVotingEvent(prisma, input.eventId);
-          await live.stopLiveEvent(input.eventId, prisma);
-        });
+        return db
+          .$transaction(async (prisma) => {
+            await lockCurrentEventState(prisma);
+            await lockVotingEvent(prisma, input.eventId);
+            await live.stopLiveEvent(input.eventId, prisma);
+          })
+          .finally(invalidateLiveActiveCache);
       }
       const event = await db.event.findUnique({
         where: { id: input.eventId },
@@ -378,25 +381,31 @@ export const eventRouter = createTRPCRouter({
         throw new Error("Event not found");
       }
       await ensureJoinCode(event.id);
-      return db.$transaction(async (prisma) => {
-        await lockCurrentEventState(prisma);
-        await stopStaleLiveEvents(prisma, event.id);
-        await lockVotingEvent(prisma, event.id);
-        const liveEvent = await live.getLiveEvent(event.id, prisma);
-        const durableEvent = await prisma.event.findUniqueOrThrow({
-          where: { id: event.id },
-          select: { livePhase: true },
-        });
-        const livePhase =
-          durableEvent.livePhase ?? liveEvent?.phase ?? live.EventPhase.Pre;
-        if (durableEvent.livePhase === null) {
-          await prisma.event.update({
+      return db
+        .$transaction(async (prisma) => {
+          await lockCurrentEventState(prisma);
+          await stopStaleLiveEvents(prisma, event.id);
+          await lockVotingEvent(prisma, event.id);
+          const liveEvent = await live.getLiveEvent(event.id, prisma);
+          const durableEvent = await prisma.event.findUniqueOrThrow({
             where: { id: event.id },
-            data: { livePhase },
+            select: { livePhase: true },
           });
-        }
-        return live.startLiveEvent(event, livePhase as live.EventPhase, prisma);
-      });
+          const livePhase =
+            durableEvent.livePhase ?? liveEvent?.phase ?? live.EventPhase.Pre;
+          if (durableEvent.livePhase === null) {
+            await prisma.event.update({
+              where: { id: event.id },
+              data: { livePhase },
+            });
+          }
+          return live.startLiveEvent(
+            event,
+            livePhase as live.EventPhase,
+            prisma,
+          );
+        })
+        .finally(invalidateLiveActiveCache);
     }),
   updateLiveState: protectedProcedure
     .input(
@@ -443,7 +452,9 @@ export const eventRouter = createTRPCRouter({
         });
       }
 
-      return projectLiveEventState(eventId, input);
+      return projectLiveEventState(eventId, input).finally(
+        invalidateLiveActiveCache,
+      );
     }),
   populateTestData: protectedProcedure
     .input(
@@ -730,10 +741,12 @@ export const eventRouter = createTRPCRouter({
     }),
   // Deleting the event also deletes its LiveEvent row (cascade)
   delete: protectedProcedure.input(z.string()).mutation(async ({ input }) => {
-    return db.event.delete({
-      where: { id: input },
-      select: { id: true },
-    });
+    return db.event
+      .delete({
+        where: { id: input },
+        select: { id: true },
+      })
+      .finally(invalidateLiveActiveCache);
   }),
 });
 
@@ -837,7 +850,73 @@ async function readLiveEvent(eventId: string) {
   return withDurableState(liveEvent);
 }
 
+// Every attendee phone polls getLiveActive every LIVE_REFRESH_INTERVAL (5s) and
+// gets the same answer, so each server process (each Workers isolate) reuses it
+// for LIVE_ACTIVE_CACHE_MS: N phones cost about one read per second instead of
+// N. Writers in the same process clear the cache, so their change shows on the
+// next poll; other isolates catch up within LIVE_ACTIVE_CACHE_MS. Organiser
+// views read getLiveEvent, which is not cached. Held on globalThis so Next.js
+// server bundles share one cache.
+//
+// While one request refreshes an expired answer, the others get the previous
+// one rather than all querying at once. Requests share settled values, not the
+// pending read (workerd can't hand one request's I/O to another), so a refresh
+// that hasn't finished after LIVE_ACTIVE_REFRESH_MS is presumed lost and the
+// next request starts another.
+const LIVE_ACTIVE_CACHE_MS = 1_000;
+const LIVE_ACTIVE_REFRESH_MS = 2_000;
+
+type LiveActiveEvent = Awaited<ReturnType<typeof readLiveActiveEventFromDb>>;
+type LiveActiveCache = {
+  generation: number;
+  entries: Map<
+    string,
+    { value: LiveActiveEvent; freshUntil: number; refreshStartedAt?: number }
+  >;
+};
+const liveActiveCache = ((
+  globalThis as { liveActiveCache?: LiveActiveCache }
+).liveActiveCache ??= { generation: 0, entries: new Map() });
+
+function invalidateLiveActiveCache() {
+  liveActiveCache.generation++;
+  liveActiveCache.entries.clear();
+}
+
 async function readLiveActiveEvent(eventId: string) {
+  const now = Date.now();
+  const cached = liveActiveCache.entries.get(eventId);
+  if (
+    cached &&
+    (now < cached.freshUntil ||
+      now - (cached.refreshStartedAt ?? -Infinity) < LIVE_ACTIVE_REFRESH_MS)
+  )
+    return cached.value;
+
+  const generation = liveActiveCache.generation;
+  if (cached) cached.refreshStartedAt = now;
+  let value: LiveActiveEvent;
+  try {
+    value = await readLiveActiveEventFromDb(eventId);
+  } catch (error) {
+    // Don't keep serving an answer the database can't confirm
+    if (liveActiveCache.entries.get(eventId) === cached)
+      liveActiveCache.entries.delete(eventId);
+    throw error;
+  }
+  // Skip storing a read that raced a write in this process
+  if (generation === liveActiveCache.generation) {
+    // Ids come from the public input; bound what unknown ones can hold
+    if (liveActiveCache.entries.size >= 1_000) liveActiveCache.entries.clear();
+    liveActiveCache.entries.set(eventId, {
+      value,
+      freshUntil: Date.now() + LIVE_ACTIVE_CACHE_MS,
+    });
+  }
+  return value;
+}
+
+async function readLiveActiveEventFromDb(eventId: string) {
   const liveEvent = await readStoredLiveEvent(eventId);
   if (!liveEvent) return null;
   const { date, ...event } = await withDurableState(liveEvent);
