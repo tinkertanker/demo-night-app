@@ -13,7 +13,7 @@ import {
   assertVoterCanVote,
   countedVotesWhere,
 } from "~/server/voterEligibility";
-import { lockVoter } from "~/server/votingLock";
+import { lockVotingEvent } from "~/server/votingLock";
 
 export const voteRouter = createTRPCRouter({
   all: publicProcedure
@@ -43,7 +43,9 @@ export const voteRouter = createTRPCRouter({
     .mutation(async ({ input }) => {
       try {
         return await db.$transaction(async (prisma) => {
-          await lockVoter(prisma, input.eventId, input.attendeeId);
+          await lockVotingEvent(prisma, input.eventId, {
+            onlyVotesOf: input.attendeeId,
+          });
           const { settings, allocatedInEvent, allocatedToAward } =
             await checkVote(prisma, input);
           if (settings.weighted && input.demoId && input.amount == null) {
@@ -195,7 +197,9 @@ export const voteRouter = createTRPCRouter({
         where: { id: input },
         select: { eventId: true, attendeeId: true },
       });
-      await lockVoter(prisma, vote.eventId, vote.attendeeId);
+      await lockVotingEvent(prisma, vote.eventId, {
+        onlyVotesOf: vote.attendeeId,
+      });
       await assertVotingIsOpen(prisma, vote.eventId);
       await assertVoterCanVote(prisma, vote.eventId, vote.attendeeId);
       return prisma.vote.delete({

@@ -8,31 +8,32 @@ export async function lockCurrentEventState(prisma: Prisma.TransactionClient) {
   `;
 }
 
-// Excludes every vote in the event while the transaction changes its state
-// (phase, voter exclusions, settings, winners).
+// Every vote, and every change to what votes may do (phase, live state, voter
+// exclusions, settings, winners), holds this lock for its event.
+//
+// By default it is exclusive: no vote can run until the transaction commits,
+// and the transaction waits for votes in progress. Admin paths use this form.
+//
+// A transaction that changes only one attendee's votes passes
+// `{ onlyVotesOf: attendeeId }`. It then shares the event lock with other
+// voters (still excluded by the exclusive form) and takes an exclusive lock
+// for that attendee. Every vote rule (allowance, one pick per award, unique
+// vote rows) concerns a single attendee's votes, so that lock covers them. The
+// attendee lock uses the two-key form, which can't collide with event locks.
 export async function lockVotingEvent(
   prisma: Prisma.TransactionClient,
   eventId: string,
+  scope?: { onlyVotesOf: string },
 ) {
-  await prisma.$queryRaw`
-    SELECT pg_advisory_xact_lock(hashtextextended(${eventId}, 0)) IS NULL AS "locked"
-  `;
-}
-
-// Taken by a voter's own vote changes. Every vote rule (allowance, one pick per
-// award, unique vote rows) concerns a single attendee's votes, so votes by
-// different attendees run in parallel: they share the event lock, which still
-// waits for and blocks lockVotingEvent, and queue only on the attendee's lock.
-// The attendee lock uses the two-key form, so it can't collide with the
-// single-key event locks.
-export async function lockVoter(
-  prisma: Prisma.TransactionClient,
-  eventId: string,
-  attendeeId: string,
-) {
+  if (!scope) {
+    await prisma.$queryRaw`
+      SELECT pg_advisory_xact_lock(hashtextextended(${eventId}, 0)) IS NULL AS "locked"
+    `;
+    return;
+  }
   await prisma.$queryRaw`
     SELECT
       pg_advisory_xact_lock_shared(hashtextextended(${eventId}, 0)) IS NULL AS "event",
-      pg_advisory_xact_lock(hashtext(${eventId}), hashtext(${attendeeId})) IS NULL AS "voter"
+      pg_advisory_xact_lock(hashtext(${eventId}), hashtext(${scope.onlyVotesOf})) IS NULL AS "voter"
   `;
 }
